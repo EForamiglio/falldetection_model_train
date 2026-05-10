@@ -1,0 +1,36 @@
+# Ambientes virtuais
+venv/
+.env
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# IDEs
+.vscode/
+.idea/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Claude
+.claude/
+.md
+
+# Modelos e checkpoints
+*.pt
+*.pth
+*.ckpt
+*.h5
+
+# PDFs
+*.pdf
+
+# Logs
+logs/
+*.log
+
+cv25*/
+rawData*/
