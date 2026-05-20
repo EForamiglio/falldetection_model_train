@@ -6,168 +6,169 @@ Arquivo de contexto para o Claude Code. Leia este arquivo antes de qualquer tare
 
 ## Objetivo do Projeto
 
-Sistema de **detecção dinâmica de quedas em 3 classes** usando visão computacional e machine learning:
+Sistema de **detecção dinâmica de quedas** usando visão computacional e machine learning:
 
 | Label | Código | Descrição |
 |---|---|---|
 | `ADL` | 0 | Atividade de vida diária (normal) |
-| `PREFALL` | 1 | Evento de queda em andamento |
-| `FALLEN` | 2 | Pessoa caída, sem recuperação |
+| `FALL` | 1 | Queda (PREFALL + FALLEN unificados — modelo 2 classes) |
+
+> O pipeline de dados interno ainda usa 3 classes (ADL/PREFALL/FALLEN). O remap para 2 classes acontece em `training/gru/gru_2classes.ipynb` na função `load_split()`.
 
 **Target de deploy:** Raspberry Pi 5, inferência em tempo real via câmera.
-
----
-
-## Versões do Pipeline
-
-### v1 — Classificador Estático (baseline)
-- **Modelo:** SVM com kernel RBF
-- **Features:** 6 features estáticas por frame (postura instantânea)
-- **Limitação:** Sem memória temporal — não distingue bem PREFALL de ADL
-
-### v2 — Classificador Dinâmico com XGBoost ✅ *versão atual*
-- **Modelo:** XGBoost multiclasse (3 classes)
-- **Features:** 41 features temporais agregadas por janela deslizante de 30 frames
-- **Validação:** `StratifiedGroupKFold` com 5 folds (sem data leakage entre clips)
-- **Export:** ONNX para inferência otimizada na Pi 5
-- **Arquivo principal:** `v2_xgboost_dynamic_fall_detection.ipynb`
-
-### v3 — Planejado: Classificador Sequencial com GRU 🔜
-- **Modelo:** Rede recorrente GRU (ou LSTM leve) sobre sequências de frames
-- **Motivação:** Capturar dependência temporal fina sem depender de agregações manuais
-- **Input esperado:** Sequência de vetores de features por frame (não agregados por janela)
-- **Pontos de atenção para o v3:**
-  - Aumentar volume de dados (datasets adicionais além de UR Fall e Le2i)
-  - Avaliar se mantém SVM como feature intermediária (`prob_deitado`) ou substitui
-  - Tratar sequências de tamanhos variáveis (padding/masking)
-  - Manter compatibilidade com export ONNX ou TFLite para deploy na Pi 5
-  - Avaliar latência da GRU vs XGBoost na Pi 5 antes de substituir
-
----
-
-## Arquitetura do Pipeline (v2)
-
-```
-Vídeo / câmera ao vivo
-        │
-        ▼
-  YOLOv8n-pose          → keypoints de 17 joints por pessoa por frame
-        │
-        ▼
-extract_frame_full()    → 8 valores por frame:
-                           6 features estáticas + com_y + head_y
-        │
-        ▼
-  Sliding Window         → janela de 30 frames, passo de 5 frames
-  (WINDOW_SIZE=30)
-        │
-        ▼
-build_window_features() → 41 features temporais:
-                           - 4 agregações × 6 features estáticas = 24
-                           - velocidade + aceleração do CoM          =  6
-                           - velocidade da cabeça                    =  3
-                           - velocidade angular do tronco            =  3
-                           - SVM prob_deitado (mean/std/max/delta)   =  4
-                           - ar_range                                =  1
-        │
-        ▼
-  XGBClassifier          → predição: ADL | PREFALL | FALLEN
-  (+ sample_weight       → com probabilidades por classe
-   balanceado)
-        │
-        ▼
-  DynamicFallDetector    → classe de inferência para deploy
-  (ONNX runtime)
-```
-
----
-
-## Features Estáticas (herdadas do v1)
-
-Calculadas em `extract_frame_full()` a partir dos keypoints YOLO:
-
-| Feature | Descrição |
-|---|---|
-| `angle_from_vertical` | Ângulo do tronco em relação à vertical |
-| `aspect_ratio` | Largura / altura do bounding box do corpo |
-| `trunk_ratio` | Comprimento do tronco normalizado pela largura |
-| `head_hip_ratio` | Distância cabeça-quadril normalizada |
-| `vert_alignment` | Alinhamento vertical do vetor tronco |
-| `knee_angle` | Ângulo do joelho esquerdo (joints 11-13-15) |
 
 ---
 
 ## Estrutura de Diretórios
 
 ```
-projeto/
-├── CLAUDE.md                          ← este arquivo
-├── v2_xgboost_dynamic_fall_detection.ipynb
-├── cv25_instability/
-│   ├── meta/
-│   │   ├── meta_all.csv               ← metadados dos datasets brutos
-│   │   ├── meta_clips.csv             ← metadados dos clips cortados
-│   │   └── windows_dataset.csv        ← dataset de janelas (41 features)
-│   ├── pose_json/raw/YOLO/            ← JSONs de keypoints por clip
-│   ├── clips_raw/
-│   │   ├── ADL/
-│   │   ├── PREFALL/
-│   │   └── FALLEN/
-│   ├── clips_src/
-│   │   ├── URFALL/
-│   │   └── LE2I/
-│   └── models/
-│       ├── classifier_svm.joblib      ← SVM v1 (usado como feature no v2)
-│       ├── fall_detector_xgb.onnx     ← modelo XGBoost exportado
-│       ├── fall_detector_xgb.joblib
-│       ├── fall_detector_xgb.json
-│       ├── feature_cols.joblib        ← ordem das 41 features
-│       └── fall_detector_dynamic.py   ← módulo de inferência para a Pi 5
+modelos/
+├── CLAUDE.md                            ← este arquivo
+│
+├── data_prep/                           ← preparação e tratamento de dados
+│   ├── fallvision_integration.ipynb     (integração dataset FallVision)
+│   ├── ntu_data_prep.ipynb              (preparação dataset NTU RGB+D)
+│   ├── mcfd_data_prep.ipynb             (preparação dataset MCFD)
+│   ├── pose_based_labeling.ipynb        (re-labelagem pose-based para FallVision)
+│   ├── gru_data_prep.ipynb              (sliding window → windows_*.npz para GRU)
+│   ├── preprocessing_yolo_pose.ipynb    (Kaggle: YOLO pose inference, paths absolutos)
+│   └── iam_processing.ipynb             (Kaggle: processamento IAM dataset)
+│
+├── training/                            ← treinamento por modelo
+│   ├── gru/
+│   │   ├── gru_3classes.ipynb           (baseline preservado — ADL/PREFALL/FALLEN)
+│   │   └── gru_2classes.ipynb           (ATIVO — ADL vs FALL, checkpoint)
+│   ├── xgboost/
+│   │   ├── xgboost_dynamic.ipynb        (XGBoost 3 classes, UR Fall + Le2i)
+│   │   └── xgboost_ntu.ipynb            (XGBoost 3 classes, NTU RGB+D)
+│   └── svm_mpl/
+│       └── svm_mpl.ipynb                (Kaggle: SVM + MLP baseline, paths absolutos)
+│
+├── evaluation/
+│   └── instability_held_out.ipynb       (held-out: cv25_instability)
+│
+├── cv25_fallvision/                     (dados processados FallVision)
+├── cv25_instability/                    (dados processados UR Fall + Le2i)
+├── cv25_mcfd/                           (dados processados MCFD)
+├── cv25_ntu/                            (dados processados NTU RGB+D)
+└── rawData/                             (dados brutos)
 ```
 
----
+### Regra de paths relativos
 
-## Datasets Utilizados (v2)
-
-| Dataset | Tipo | Fonte |
-|---|---|---|
-| **UR Fall Detection** | Sequências RGB de quedas e ADL | Kaggle: `shahliza27/ur-fall-detection-dataset` |
-| **Le2i Fall Dataset** | Vídeos de câmera fixa em ambientes internos | Kaggle: `tuyenldvn/falldataset-imvia` |
-
-> **Para o v3:** ampliar com datasets adicionais para aumentar variabilidade de cenários, câmeras e perfis de usuários.
+| Localização do notebook | Prefixo para `cv25_*` |
+|---|---|
+| `data_prep/` | `../cv25_*/` |
+| `training/gru/`, `training/xgboost/`, `evaluation/` | `../../cv25_*/` |
+| `training/svm_mpl/`, `data_prep/preprocessing_*`, `data_prep/iam_*` | paths absolutos Kaggle |
 
 ---
 
-## Parâmetros-Chave
+## Modelo Ativo: GRU 2 Classes (`training/gru/gru_2classes.ipynb`)
+
+### Arquitetura
+
+```
+windows_*.npz  (N, 20, 34)
+      │
+      ▼
+ load_split()  →  y = (y > 0).astype(int64)   # remap 3→2 classes
+      │
+      ▼
+ GRUFallModel
+   input_size = 34   (17 joints × 2 coords)
+   hidden_size = 64
+   num_layers = 2
+   dropout = 0.4
+   num_classes = 2
+      │
+      ▼
+ CrossEntropyLoss(weight=class_weights)
+ Adam(lr=1e-3, weight_decay=1e-4)
+      │
+      ▼
+ gru_2classes.onnx  →  cv25_fallvision/models/
+```
+
+### Parâmetros-Chave (gru_2classes.ipynb)
 
 ```python
-WINDOW_SIZE     = 30     # frames por janela (≈ 1s a 30 FPS)
-WINDOW_STEP     = 5      # passo do sliding window
-MIN_FRAMES      = 20     # mínimo de frames válidos por janela
-CONF_THRESHOLD  = 0.3    # confiança mínima dos keypoints YOLO
+WINDOW_SIZE  = 20      # 2s @ 10fps
+INPUT_SIZE   = 34      # 17 joints × 2 coords
+HIDDEN_SIZE  = 64
+NUM_LAYERS   = 2
+DROPOUT      = 0.4     # era 0.3
+BATCH_SIZE   = 256     # era 64
+LEARNING_RATE = 1e-3
+weight_decay  = 1e-4   # regularização L2
+NUM_CLASSES  = 2
+CLS_NAMES    = ["ADL", "FALL"]
 ```
+
+### Critérios de Sucesso (Checkpoint)
+
+| Métrica | Mínimo | Alvo |
+|---|---|---|
+| Val F1 macro | ≥ 0.70 | ≥ 0.75 |
+| Held-out FALL recall | > 0.50 | > 0.60 |
+| Held-out ADL F1 | > 0.80 | > 0.85 |
+
+**Baseline (gru_3classes, 3 classes):** val F1 = 0.6037, held-out F1 = 0.4404
+
+---
+
+## Pipeline de Dados (GRU)
+
+```
+FallVision + NTU + instability + MCFD
+              │
+              ▼
+    data_prep/gru_data_prep.ipynb
+    → cv25_fallvision/windows/windows_train/val/test.npz
+      shape: (N, 20, 34), 58.925 janelas de treino
+      classes: ADL 47.8% / PREFALL 9.1% / FALLEN 43.1%
+              │
+              ▼
+    training/gru/gru_2classes.ipynb
+    → y = (y > 0)  [remap para 2 classes no load]
+    → gru_2classes_best.pt  (local, training/gru/)
+    → cv25_fallvision/models/gru_2classes.onnx
+```
+
+---
+
+## Datasets Utilizados
+
+| Dataset | Fonte | Papel |
+|---|---|---|
+| **FallVision** | cv25_fallvision | Principal — pose-based labeled, 5.000+ clips |
+| **NTU RGB+D** | cv25_ntu | Complementar — skeleton 3D, multi-câmera |
+| **MCFD** | cv25_mcfd | Complementar — múltiplos ângulos |
+| **instability (UR Fall + Le2i)** | cv25_instability | Held-out — 98 clips, zero shot |
+
+---
+
+## Convenções do Código
+
+- **Keypoints:** COCO 17 joints (0=nariz, 5=ombro esq., 6=ombro dir., 11=quadril esq., 12=quadril dir.)
+- **Normalização:** hip-centered + escala shoulder-hip ≈ 1.0 (invariante à câmera/distância)
+- **Janela temporal:** 20 frames @ 10fps = 2s, stride=3 no treino
+- **Balanceamento:** `CrossEntropyLoss(weight=class_weights)` — sem oversampling, sem WeightedRandomSampler
+- **Leakage prevention:** splits sempre por `clip_id`, nunca por janela individual
+- **GPU:** PyTorch usa CUDA se disponível; cai para CPU silenciosamente
+- **Checkpoints:** `gru_2classes_best.pt` salvo localmente em `training/gru/` (não versionado)
+- **ONNX:** exportado para `cv25_fallvision/models/gru_2classes.onnx`
 
 ---
 
 ## Dependências Principais
 
 ```
-ultralytics      # YOLOv8 pose estimation
-xgboost >= 2.0   # XGBClassifier com suporte a device='cuda'
-onnxruntime      # inferência otimizada (deploy)
-onnxmltools      # conversão XGBoost → ONNX
-scikit-learn     # SVM, métricas, cross-validation
-opencv-python    # leitura e corte de vídeos
-joblib           # serialização de modelos
-kagglehub        # download dos datasets
+torch >= 2.0        # GRU + CUDA
+onnx / onnxruntime  # export e inferência otimizada (deploy Pi 5)
+xgboost >= 2.0      # XGBClassifier com device='cuda'
+onnxmltools         # conversão XGBoost → ONNX
+scikit-learn        # SVM, métricas, cross-validation
+numpy / pandas
+matplotlib
 ```
-
----
-
-## Convenções do Código
-
-- **Keypoints YOLO:** índice COCO 17 joints (0=nariz, 5=ombro esq., 6=ombro dir., 11=quadril esq., 12=quadril dir., 13=joelho esq., 15=tornozelo esq.)
-- **Pessoa principal por frame:** selecionada pelo maior número de keypoints com `conf > CONF_THRESHOLD`
-- **Balanceamento de classes:** `compute_sample_weight("balanced")` no treino — não oversampling
-- **Leakage prevention:** splits sempre por `clip_id`, nunca por janela individual
-- **GPU:** XGBoost usa `device='cuda'` se versão >= 2.0 e RTX disponível; cai para CPU silenciosamente
